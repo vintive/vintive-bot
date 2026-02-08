@@ -1,6 +1,7 @@
 import { supabase } from "../database";
 import { ProductSlot, Candidate, WinningBid } from "../types";
 import { BrowserContext } from "playwright";
+import * as browserService from "./browserService"; // DM 발송을 위해 import
 
 // 활성 슬롯 조회
 export async function getActiveSlots(): Promise<ProductSlot[]> {
@@ -13,7 +14,7 @@ export async function getActiveSlots(): Promise<ProductSlot[]> {
   return data as ProductSlot[];
 }
 
-// 후보자 등록
+// 후보자 등록 (줄 서기)
 export async function processCandidate(
   username: string,
   message: string,
@@ -40,14 +41,14 @@ export async function processCandidate(
   }
 }
 
-// 로그 저장
+// 채팅 로그 저장
 export async function saveChatLog(username: string, message: string) {
   try {
     await supabase.from("raw_chat_logs").insert({ username, message });
   } catch (e) {}
 }
 
-// 낙찰자 선정
+// 낙찰자 선정 및 재고 차감 (핵심 로직)
 export async function processWinners(
   activeSlots: ProductSlot[],
   context: BrowserContext,
@@ -75,7 +76,7 @@ export async function processWinners(
         continue;
       }
 
-      // 2. 후보자 가져오기 (시간순)
+      // 2. 후보자 가져오기 (시간순 정렬)
       const { data: candidates } = await supabase
         .from("candidates")
         .select("*")
@@ -94,7 +95,7 @@ export async function processWinners(
         );
 
         if (!isAlreadyWon) {
-          // 낙찰 처리
+          // 낙찰 처리 (DB Insert)
           const { data: newWinner } = await supabase
             .from("winning_bids")
             .insert({
@@ -111,7 +112,24 @@ export async function processWinners(
             `   🏆 [낙찰!] @${cand.username} 님이 ${slot.slot_number}번 주인 확정!`,
           );
 
-          // 여기에 DM 발송 로직 추가 가능 (browserService 활용)
+          // -------------------------------------------------------------
+          // 💌 [DM 발송 로직] - 현재는 주석 처리되어 작동하지 않음
+          // -------------------------------------------------------------
+          /*
+          const dmMsg = `축하합니다! ${slot.slot_number}번 상품(${slot.price}원)에 당첨되셨습니다. 결제 링크: vintive.co.kr/pay/${newWinner.id}`;
+          
+          // 실제 전송 시도
+          const isSent = await browserService.sendInstagramDM(context, cand.username, dmMsg);
+
+          if (isSent) {
+            // 전송 성공 시 DB 업데이트
+            await supabase.from('winning_bids').update({ dm_sent: true }).eq('id', newWinner.id);
+          }
+          */
+          console.log(
+            `   🙊 [안전 모드] DM 발송 코드는 주석 처리되어 있습니다.`,
+          );
+          // -------------------------------------------------------------
 
           remaining -= 1;
         }
