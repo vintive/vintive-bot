@@ -7,7 +7,19 @@ const processedChats = new Set<string>();
 
 async function run() {
   console.log("🚀 Vintive TypeScript 봇 가동!");
-  console.log(`📡 타겟 방송: ${CONFIG.TARGET_URL}`);
+
+  // [수정됨] DB에서 가게 설정(인스타 아이디) 가져오기
+  const shopProfile = await auctionService.getShopProfile();
+  if (!shopProfile || !shopProfile.instagram_id) {
+    console.error(
+      "❌ 오류: 관리자 페이지 '가게 설정'에 인스타그램 ID가 등록되지 않았습니다.",
+    );
+    process.exit(1);
+  }
+
+  // [수정됨] 가져온 아이디로 타겟 URL 생성
+  const targetUrl = `https://www.instagram.com/${shopProfile.instagram_id}/`;
+  console.log(`📡 타겟 방송(@${shopProfile.instagram_id}): ${targetUrl}`);
 
   const browser = await chromium.launch({ headless: true }); // 서버 배포 시 true
 
@@ -21,7 +33,8 @@ async function run() {
   const page = await context.newPage();
 
   try {
-    await page.goto(CONFIG.TARGET_URL, { timeout: 60000 });
+    // [수정됨] CONFIG.TARGET_URL 대신 위에서 만든 동적 targetUrl 사용
+    await page.goto(targetUrl, { timeout: 60000 });
     await page.waitForTimeout(5000);
 
     // 재생 버튼 클릭 시도
