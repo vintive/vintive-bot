@@ -3,173 +3,191 @@ import { ProductSlot, Candidate, WinningBid } from "../types";
 import { BrowserContext } from "playwright";
 import * as browserService from "./browserService";
 
-// [추가됨] 가게 설정(프로필)에서 인스타그램 아이디 가져오기
 export async function getShopProfile() {
-  // profiles 테이블에서 첫 번째 행을 가져옵니다.
-  // (현재는 1인 사장님 체제이므로 가장 최근 수정된 1개를 가져오거나 특정 로직 적용)
-  const { data, error } = await supabase
+  const { data } = await supabase
     .from("profiles")
     .select("*")
     .limit(1)
     .single();
-
-  if (error || !data) {
-    console.error(
-      "❌ 가게 설정을 찾을 수 없습니다. 관리자 페이지에서 '가게 설정'을 먼저 저장해주세요.",
-    );
-    return null;
-  }
   return data;
 }
 
-// 활성 슬롯 조회
 export async function getActiveSlots(): Promise<ProductSlot[]> {
-  // [수정됨] payment_key(보안 링크용 UUID)도 같이 조회하도록 수정
   const { data, error } = await supabase
     .from("product_slots")
     .select("*, payment_key")
     .eq("status", "active");
 
   if (error || !data) return [];
-  return data as ProductSlot[]; // 타입 단언 (PaymentKey 포함된 것으로 간주)
+
+  const uniqueSlots = new Map();
+  data.forEach((slot: any) => {
+    uniqueSlots.set(slot.slot_number, slot);
+  });
+  return Array.from(uniqueSlots.values()) as ProductSlot[];
 }
 
-// 후보자 등록 (줄 서기) - 기존 로직 유지
+// 후보자 등록
 export async function processCandidate(
   username: string,
   message: string,
   activeSlots: ProductSlot[],
-) {
-  if (!activeSlots.length) return;
+): Promise<number | null> {
+  if (!activeSlots.length) return null;
 
   for (const slot of activeSlots) {
     const targetNum = String(slot.slot_number);
-
     if (message.includes(targetNum)) {
       try {
-        await supabase.from("candidates").insert({
+        const { error } = await supabase.from("candidates").insert({
           slot_id: slot.id,
           username: username,
           message: message,
           is_valid: true,
+          // created_at은 DB에서 자동으로 생성되므로 입력 안 해도 됩니다.
         });
-        console.log(`   🙋 [후보] ${username} -> ${targetNum}번 줄 서기 완료!`);
+
+        if (error) {
+          console.log(`   ❌ [DEBUG] 후보 INSERT 실패: ${error.message}`);
+          return null;
+        }
+
+        console.log(
+          `   🙋 [후보 등록 완료] ${username} -> ${targetNum}번 줄 서기 성공!`,
+        );
+        return slot.id;
       } catch (e) {
-        // 중복 에러 무시
+        console.log(`   ❌ [DEBUG] 예외 발생:`, e);
+        return null;
       }
     }
   }
+  return null;
 }
 
-// 채팅 로그 저장 - 기존 로직 유지
 export async function saveChatLog(username: string, message: string) {
   try {
     await supabase.from("raw_chat_logs").insert({ username, message });
   } catch (e) {}
 }
 
-// 낙찰자 선정 및 재고 차감 (핵심 로직)
+// 🔥 [핵심] 심사 및 낙찰 (created_at으로 통일됨)
 export async function processWinners(
   activeSlots: ProductSlot[],
   context: BrowserContext,
 ) {
   for (const slot of activeSlots) {
+    console.log(
+      `   🔍 [DEBUG] 심사 시작: ${slot.slot_number}번 상품 (ID: ${slot.id})`,
+    );
+
     try {
-      // 1. 현재 낙찰자 수 조회
-      const { data: winners } = await supabase
-        .from("winning_bids")
-        .select("*")
-        .eq("slot_id", slot.id);
-
-      const winnerList = (winners as WinningBid[]) || [];
-      let remaining = slot.stock_qty - winnerList.length;
-
-      // 품절 처리
-      if (remaining <= 0) {
-        if (slot.status !== "sold_out") {
-          await supabase
-            .from("product_slots")
-            .update({ status: "sold_out" })
-            .eq("id", slot.id);
-          console.log(`   🚫 [품절] ${slot.slot_number}번 상품 마감!`);
-        }
-        continue;
-      }
-
-      // 2. 후보자 가져오기 (시간순 정렬)
-      const { data: candidates } = await supabase
+      // 1. 후보자 조회
+      // 👇 [수정완료] 이제 표준인 'created_at'으로 정렬합니다!
+      const { data: candidatesRaw, error: candError } = await supabase
         .from("candidates")
         .select("*")
         .eq("slot_id", slot.id)
         .eq("is_valid", true)
-        .order("detected_at", { ascending: true });
+        .order("created_at", { ascending: true });
 
-      if (!candidates) continue;
+      if (candError) {
+        console.error(`      ❌ [DEBUG] 후보 조회 에러:`, candError.message);
+        continue;
+      }
 
+      const candidates = candidatesRaw || [];
+      console.log(`      🧐 [DEBUG] 조회된 후보자 수: ${candidates.length}명`);
+
+      if (candidates.length === 0) {
+        console.log(`      ⚠️ [DEBUG] 후보자가 없어서 심사 종료.`);
+        continue;
+      }
+
+      // 2. 당첨자 조회
+      const { data: existingWinners } = await supabase
+        .from("winning_bids")
+        .select("username")
+        .eq("slot_id", slot.id);
+
+      const winnerNames = existingWinners?.map((w) => w.username) || [];
+      const currentStock = slot.stock_qty - winnerNames.length;
+
+      console.log(
+        `      📊 [DEBUG] 재고: ${slot.stock_qty} | 기당첨: ${winnerNames.length} | 남은재고: ${currentStock}`,
+      );
+
+      if (currentStock <= 0) {
+        console.log(`      🚫 [DEBUG] 재고 부족으로 패스.`);
+        continue;
+      }
+
+      // 3. 심사 루프
       for (const cand of candidates) {
-        if (remaining <= 0) break;
+        console.log(`      👀 [DEBUG] 심사 중: @${cand.username}`);
 
-        // 이미 당첨된 사람 제외
-        const isAlreadyWon = winnerList.some(
-          (w) => w.username === cand.username,
+        if (winnerNames.includes(cand.username)) {
+          console.log(`         -> 이미 당첨된 유저입니다.`);
+          continue;
+        }
+
+        console.log(`      🚨 [당첨 감지!] 조건 만족! 낙찰 진행합니다.`);
+
+        // 낙찰 Insert
+        const { data: newWinner, error } = await supabase
+          .from("winning_bids")
+          .insert({
+            slot_id: slot.id,
+            username: cand.username,
+            final_price: slot.price,
+            payment_status: "pending",
+            dm_sent: false,
+          })
+          .select()
+          .single();
+
+        if (error) {
+          console.error(`         ❌ [DEBUG] 낙찰 DB 에러:`, error.message);
+          continue;
+        }
+
+        console.log(`      🏆 [최종 확정] DB 저장 완료! DM 발송 시작...`);
+
+        // DM 발송
+        const BASE_URL = "https://vintive-adminweb.vercel.app";
+        const key = (slot as any).payment_key || slot.id;
+        const payLink = `${BASE_URL}/pay/${key}`;
+        const dmMsg = `구매 감사합니다.
+         
+- 상품명: ${slot.slot_number}번 상품(${slot.name}) 구매하신 상품이 맞는지 다시 한번 확인해주세요!
+- 가격: ${slot.price.toLocaleString()}원
+        
+⚠️ [필독] 
+15분 내에 입금하지 않으시면 자동으로 취소되고 다음 대기자에게 넘어갑니다.
+
+🔻 아래 링크를 눌러 결제해주세요!
+${payLink}`;
+
+        const isSent = await browserService.sendInstagramDM(
+          context,
+          cand.username,
+          dmMsg,
         );
 
-        if (!isAlreadyWon) {
-          // 낙찰 처리 (DB Insert)
-          const { data: newWinner } = await supabase
+        if (isSent) {
+          await supabase
             .from("winning_bids")
-            .insert({
-              slot_id: slot.id,
-              username: cand.username,
-              final_price: slot.price,
-              payment_status: "pending",
-              dm_sent: false,
-            })
-            .select()
-            .single();
-
-          console.log(
-            `   🏆 [낙찰!] @${cand.username} 님이 ${slot.slot_number}번 주인 확정!`,
-          );
-
-          // -------------------------------------------------------------
-          // 💌 [수정됨] DM 발송 로직 활성화 & 보안 링크 적용
-          // -------------------------------------------------------------
-
-          // 1. 보안 키(payment_key) 확인 (없으면 에러 방지를 위해 id 사용하되 경고)
-          const key = (slot as any).payment_key || slot.id;
-
-          // 2. 링크 생성 (vintive-adminweb.vercel.app 으로 변경)
-          const payLink = `https://vintive-adminweb.vercel.app/pay/${key}`;
-
-          const dmMsg = `축하합니다! ${slot.slot_number}번 상품(${slot.name})에 당첨되셨습니다.\n가격: ${slot.price.toLocaleString()}원\n\n🔻 아래 링크에서 결제를 진행해주세요.\n${payLink}`;
-
-          // 3. 실제 전송 시도 (주석 해제됨)
-          const isSent = await browserService.sendInstagramDM(
-            context,
-            cand.username,
-            dmMsg,
-          );
-
-          if (isSent) {
-            // 전송 성공 시 DB 업데이트
-            await supabase
-              .from("winning_bids")
-              .update({ dm_sent: true })
-              .eq("id", newWinner.id);
-            console.log(
-              `   ✅ [DM 전송 완료] @${cand.username}에게 링크 전송함.`,
-            );
-          } else {
-            console.log(`   ❌ [DM 전송 실패] @${cand.username}`);
-          }
-          // -------------------------------------------------------------
-
-          remaining -= 1;
+            .update({ dm_sent: true })
+            .eq("id", newWinner.id);
+          console.log(`      ✅ [DM 전송 완료] 성공!`);
+        } else {
+          console.log(`      ❌ [DM 전송 실패]`);
         }
+
+        break; // 한 명 처리 후 종료
       }
     } catch (e) {
-      console.error(`Error processing slot ${slot.slot_number}:`, e);
+      console.error(`Error in slot ${slot.slot_number}:`, e);
     }
   }
 }
