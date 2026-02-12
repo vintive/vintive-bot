@@ -4,11 +4,30 @@ import { BrowserContext } from "playwright";
 import * as browserService from "./browserService";
 
 export async function getShopProfile() {
-  const { data } = await supabase
+  // 1. .env 파일에서 주인님 아이디를 가져옵니다.
+  const targetId = process.env.TARGET_INSTAGRAM_ID;
+
+  if (!targetId) {
+    console.error("❌ [설정 오류] .env 파일에 TARGET_INSTAGRAM_ID가 없습니다!");
+    return null;
+  }
+
+  // 2. DB에서 주인님 정보를 조회합니다.
+  const { data, error } = await supabase
     .from("profiles")
     .select("*")
-    .limit(1)
+    .eq("instagram_id", targetId)
     .single();
+
+  if (error) {
+    console.log(`🚨 [DB 에러] ID(${targetId}) 정보를 찾을 수 없습니다.`);
+    return null;
+  }
+  
+  if (data) {
+ // console.log(`✅ [타겟 로딩 완료] 가게명: ${data.shop_name} | 타겟 ID: ${data.instagram_id}`);
+  }
+
   return data;
 }
 
