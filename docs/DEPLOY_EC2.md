@@ -145,10 +145,12 @@ Error: Failed to launch chromium
 
 ## 9. 체크리스트
 
-- [ ] EC2 인스턴스 생성 (t3.small, Ubuntu)
-- [ ] Docker + Docker Compose 설치
-- [ ] 프로젝트 복사 (git clone 또는 scp)
-- [ ] `.env` 파일 생성 (SUPABASE_URL, SUPABASE_KEY)
-- [ ] DB에 `profiles.instagram_session` 데이터 확인 (migrate-auth-to-db 또는 웹 연동)
-- [ ] `docker compose up -d` 실행
-- [ ] `docker compose logs -f`로 로그 확인
+- [x] EC2 인스턴스 생성 (t3.small, Ubuntu)
+- [x] Docker + Docker Compose 설치
+- [x] 프로젝트 복사 (git clone 또는 scp)
+- [x] `.env` 파일 생성 (SUPABASE_URL, SUPABASE_KEY)
+- [x] DB에 `profiles.instagram_session` 데이터 확인 (migrate-auth-to-db 또는 웹 연동)
+- [x] `docker compose up -d` 실행
+- [x] `docker compose logs -f`로 로그 확인
+
+**전체 완료 시:** 봇이 EC2에서 24시간 실행 중입니다.
