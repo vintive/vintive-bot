@@ -23,23 +23,39 @@
 - **Role:** 24시간 실행되며 라이브 방송을 감지하고 DM을 발송함. (화면 없음)
 - **Deployment:** **AWS EC2** (Docker Container)
 - **Tech:** Playwright (Headless Browser)
+- **다중 유저:** `bot_status=RUNNING`인 모든 프로필을 워커 풀로 순회 (동시 3~5명)
 
 ### vintive_saas 프로젝트 구조
 
 ```
 vintive_saas/
 ├── src/
-│   ├── bot.ts              # 메인 진입점 (라이브 감시 루프)
-│   ├── config.ts           # 환경변수 로딩
-│   ├── database.ts         # Supabase 클라이언트
-│   ├── types.ts            # 타입 정의
+│   ├── bot.ts                 # 메인 진입점 (워커 풀, 다중 프로필 감시)
+│   ├── config.ts              # 환경변수 로딩
+│   ├── database.ts            # Supabase 클라이언트
+│   ├── types.ts               # 타입 정의 (Profile, InstagramSession 등)
+│   ├── utils/
+│   │   └── sessionUtils.ts    # 세션 읽기/쓰기 (암호화 대비 분리)
 │   └── services/
-│       ├── auctionService.ts   # DB 연동, 낙찰/당첨 처리
-│       └── browserService.ts   # Playwright 인스타 DM 발송
+│       ├── auctionService.ts  # DB 연동, 낙찰/당첨 처리
+│       └── browserService.ts  # Playwright 인스타 DM 발송
+├── docs/
+│   ├── migrations/             # DB 마이그레이션 (001_add_instagram_session.sql 등)
+│   └── schema.sql
+├── scripts/
+│   └── migrate-auth-to-db.ts  # auth.json → DB 마이그레이션 유틸
 ├── dockerfile
 ├── package.json
 └── tsconfig.json
 ```
+
+### 인증: 쿠키의 DB화
+
+- **profiles.instagram_session (JSONB):** Playwright storageState 형식(cookies, origins) 저장
+- **동적 주입:** 봇은 로컬 파일 대신 DB에서 세션을 읽어 메모리에서 Playwright에 주입
+- **세션 유틸리티:** `sessionUtils.ts`에서 읽기/쓰기 분리 → 추후 암호화 로직 추가 용이
+- **웹 대시보드 연동:** adminweb에서 인스타 연동 시 `instagram_session`을 DB에 저장, 봇이 즉시 사용
+- **기존 auth.json 마이그레이션:** `npx ts-node scripts/migrate-auth-to-db.ts <profile_id>` 실행 후 DB에 반영
 
 ## 3. Tech Stack details
 
@@ -77,11 +93,13 @@ vintive_saas/
 
 - `SUPABASE_URL` — Supabase 프로젝트 URL
 - `SUPABASE_KEY` — Supabase Service Role Key
-- `TARGET_INSTAGRAM_ID` — 감시 대상 인스타그램 ID
-- (인스타 로그인 상태는 `auth.json`에 저장)
+- `ADMINWEB_BASE_URL` — 결제 링크 베이스 URL (기본: `https://vintive-adminweb.vercel.app`)
+- `BOT_CONCURRENCY` — 동시 감시 워커 수 (기본: 3)
+- `PROFILE_TIME_SLICE_MS` — 프로필당 감시 시간 ms (기본: 90000)
+- (인스타 로그인 세션은 DB `profiles.instagram_session`에 저장)
 
 ### vintive_adminweb (웹) 전용
 
 - `NEXT_PUBLIC_SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
-- (인스타 연동 관련 변수)
+- (인스타 연동 시 `profiles.instagram_session`에 저장)

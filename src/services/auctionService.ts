@@ -1,40 +1,43 @@
 import { supabase } from "../database";
-import { ProductSlot, Candidate, WinningBid } from "../types";
+import { ProductSlot, Candidate, WinningBid, Profile } from "../types";
 import { BrowserContext } from "playwright";
 import * as browserService from "./browserService";
+import { CONFIG } from "../config";
 
-export async function getShopProfile() {
-  // 1. .env 파일에서 주인님 아이디를 가져옵니다.
-  const targetId = process.env.TARGET_INSTAGRAM_ID;
-
-  if (!targetId) {
-    console.error("❌ [설정 오류] .env 파일에 TARGET_INSTAGRAM_ID가 없습니다!");
-    return null;
-  }
-
-  // 2. DB에서 주인님 정보를 조회합니다.
+/** bot_status=RUNNING이고 instagram_id가 있는 모든 프로필 조회 (instagram_session 포함) */
+export async function getRunningProfiles(): Promise<Profile[]> {
   const { data, error } = await supabase
     .from("profiles")
     .select("*")
-    .eq("instagram_id", targetId)
-    .single();
+    .eq("bot_status", "RUNNING")
+    .not("instagram_id", "is", null);
 
   if (error) {
-    console.log(`🚨 [DB 에러] ID(${targetId}) 정보를 찾을 수 없습니다.`);
-    return null;
-  }
-  
-  if (data) {
- // console.log(`✅ [타겟 로딩 완료] 가게명: ${data.shop_name} | 타겟 ID: ${data.instagram_id}`);
+    console.error("[DB] RUNNING 프로필 조회 실패:", error.message);
+    return [];
   }
 
-  return data;
+  return (data || []) as Profile[];
 }
 
-export async function getActiveSlots(): Promise<ProductSlot[]> {
+/** 단일 프로필 조회 (상태 갱신용) */
+export async function getProfileById(profileId: string): Promise<Profile | null> {
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("id", profileId)
+    .single();
+
+  if (error || !data) return null;
+  return data as Profile;
+}
+
+/** owner_id 기준 active 슬롯만 조회 (다중 유저 버그 방지) */
+export async function getActiveSlots(ownerId: string): Promise<ProductSlot[]> {
   const { data, error } = await supabase
     .from("product_slots")
     .select("*, payment_key")
+    .eq("owner_id", ownerId)
     .eq("status", "active");
 
   if (error || !data) return [];
@@ -63,7 +66,6 @@ export async function processCandidate(
           username: username,
           message: message,
           is_valid: true,
-          // created_at은 DB에서 자동으로 생성되므로 입력 안 해도 됩니다.
         });
 
         if (error) {
@@ -95,6 +97,8 @@ export async function processWinners(
   activeSlots: ProductSlot[],
   context: BrowserContext,
 ) {
+  const baseUrl = CONFIG.ADMINWEB_BASE_URL;
+
   for (const slot of activeSlots) {
     console.log(
       `   🔍 [DEBUG] 심사 시작: ${slot.slot_number}번 상품 (ID: ${slot.id})`,
@@ -102,7 +106,6 @@ export async function processWinners(
 
     try {
       // 1. 후보자 조회
-      // 👇 [수정완료] 이제 표준인 'created_at'으로 정렬합니다!
       const { data: candidatesRaw, error: candError } = await supabase
         .from("candidates")
         .select("*")
@@ -152,7 +155,6 @@ export async function processWinners(
 
         console.log(`      🚨 [당첨 감지!] 조건 만족! 낙찰 진행합니다.`);
 
-        // 낙찰 Insert
         const { data: newWinner, error } = await supabase
           .from("winning_bids")
           .insert({
@@ -172,10 +174,8 @@ export async function processWinners(
 
         console.log(`      🏆 [최종 확정] DB 저장 완료! DM 발송 시작...`);
 
-        // DM 발송
-        const BASE_URL = "https://vintive-adminweb.vercel.app";
         const key = (slot as any).payment_key || slot.id;
-        const payLink = `${BASE_URL}/pay/${key}`;
+        const payLink = `${baseUrl}/pay/${key}`;
         const dmMsg = `구매 감사합니다.
          
 - 상품명: ${slot.slot_number}번 상품(${slot.name}) 구매하신 상품이 맞는지 다시 한번 확인해주세요!
@@ -203,7 +203,7 @@ ${payLink}`;
           console.log(`      ❌ [DM 전송 실패]`);
         }
 
-        break; // 한 명 처리 후 종료
+        break;
       }
     } catch (e) {
       console.error(`Error in slot ${slot.slot_number}:`, e);
