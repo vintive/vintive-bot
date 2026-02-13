@@ -31,7 +31,7 @@ if (!url || !key) {
 }
 
 async function run() {
-  const supabase = createClient(url, key);
+  const supabase = createClient(url as string, key as string);
   const raw = JSON.parse(fs.readFileSync(authPath, "utf-8"));
 
   const { error } = await supabase

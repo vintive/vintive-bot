@@ -6,11 +6,6 @@
 | candidates    | message         | text                     | YES         |
 | candidates    | created_at      | timestamp with time zone | YES         |
 | candidates    | is_valid        | boolean                  | YES         |
-| chat_logs     | id              | bigint                   | NO          |
-| chat_logs     | created_at      | timestamp with time zone | NO          |
-| chat_logs     | username        | text                     | YES         |
-| chat_logs     | message         | text                     | YES         |
-| chat_logs     | is_winner       | boolean                  | YES         |
 | orders        | id              | bigint                   | NO          |
 | orders        | created_at      | timestamp with time zone | NO          |
 | orders        | product_name    | text                     | YES         |
@@ -38,11 +33,6 @@
 | product_slots | size            | text                     | YES         |
 | product_slots | owner_id        | uuid                     | YES         |
 | product_slots | payment_key     | uuid                     | YES         |
-| products      | id              | bigint                   | NO          |
-| products      | name            | text                     | NO          |
-| products      | price           | bigint                   | NO          |
-| products      | status          | text                     | NO          |
-| products      | image_url       | text                     | NO          |
 | profiles      | id              | uuid                     | NO          |
 | profiles      | email           | text                     | YES         |
 | profiles      | shop_name       | text                     | YES         |
