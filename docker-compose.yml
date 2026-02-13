@@ -1,0 +1,36 @@
+# =============================================================================
+# Vintive Bot - docker-compose for EC2 (t3.small)
+# =============================================================================
+
+services:
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: vintive-bot
+    restart: always
+
+    # t3.small(2GB) 메모리 제한: 1.5GB (호스트 OS 여유 확보)
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+        reservations:
+          memory: 512M
+
+    environment:
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_KEY=${SUPABASE_KEY}
+      - ADMINWEB_BASE_URL=${ADMINWEB_BASE_URL:-https://vintive-adminweb.vercel.app}
+      # t3.small 권장: 동시 2워커
+      - BOT_CONCURRENCY=${BOT_CONCURRENCY:-2}
+      - PROFILE_TIME_SLICE_MS=${PROFILE_TIME_SLICE_MS:-90000}
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    # Chromium /dev/shm: 기본 64MB는 부족. 512MB로 증설 (t3.small 2GB 대비)
+    shm_size: "512mb"

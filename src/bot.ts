@@ -41,7 +41,21 @@ async function processProfile(
   const targetUrl = `https://www.instagram.com/${instagram_id}/live/`;
   console.log(`   📡 [${instagram_id}] 감시 시작 (${timeSliceMs / 1000}초)`);
 
-  const browser = await chromium.launch({ headless: true });
+  // Docker/Linux 최적화: /dev/shm 부족 방지, 메모리 절약, 좀비 프로세스 방지
+  const browser = await chromium.launch({
+    headless: true,
+    args: [
+      "--disable-dev-shm-usage",  // Docker /dev/shm 64MB 부족 방지
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-gpu",
+      "--disable-software-rasterizer",
+      "--disable-extensions",
+      "--no-first-run",
+      "--no-zygote",
+    ],
+    timeout: 30000,
+  });
   const context = await browser.newContext({
     viewport: { width: 1920, height: 1080 },
     userAgent:
@@ -177,7 +191,11 @@ async function processProfile(
   } catch (e) {
     console.error(`   ❌ [${instagram_id}] 초기 접속/처리 실패:`, e);
   } finally {
-    await browser.close();
+    try {
+      await browser.close();
+    } catch (e) {
+      console.error(`   ⚠️ [${instagram_id}] 브라우저 종료 중 에러 (무시):`, e);
+    }
     console.log(`   ✅ [${instagram_id}] 감시 종료`);
   }
 }
@@ -233,5 +251,15 @@ async function run() {
     await new Promise((r) => setTimeout(r, gapMs));
   }
 }
+
+// Docker/EC2: SIGTERM 시 정상 종료 (재시작 시 깔끔한 종료)
+process.on("SIGTERM", () => {
+  console.log("\n📴 SIGTERM 수신. 정상 종료합니다.");
+  process.exit(0);
+});
+process.on("SIGINT", () => {
+  console.log("\n📴 SIGINT 수신. 정상 종료합니다.");
+  process.exit(0);
+});
 
 run();

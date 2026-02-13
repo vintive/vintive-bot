@@ -21,7 +21,7 @@
 
 - **Repository:** `vintive_saas` (Node.js + TypeScript 기반 봇 Worker)
 - **Role:** 24시간 실행되며 라이브 방송을 감지하고 DM을 발송함. (화면 없음)
-- **Deployment:** **AWS EC2** (Docker Container)
+- **Deployment:** **AWS EC2** (Docker Container, t3.small 권장)
 - **Tech:** Playwright (Headless Browser)
 - **다중 유저:** `bot_status=RUNNING`인 모든 프로필을 워커 풀로 순회 (동시 3~5명)
 
@@ -80,12 +80,13 @@ vintive_saas/
 
 ### Compute (Server)
 
-- **Service:** AWS EC2 (t2.micro 등)
+- **Service:** AWS EC2 (t3.small 권장, t2.micro는 메모리 부족 가능)
 - **OS:** Ubuntu
 - **Current Status:**
   - 봇(`vintive_saas`)이 24시간 꺼지지 않고 돌아가야 함.
   - **Docker**를 사용하여 환경(브라우저 등)을 고정하고 배포할 예정.
   - **외부 접속(Inbound) 필요 없음:** 봇이 혼자 작동하므로 Nginx나 80번 포트 설정 불필요. (SSH 22번만 있으면 됨)
+  - **배포 가이드:** `docs/DEPLOY_EC2.md` 참고
 
 ## 5. Key Environment Variables
 

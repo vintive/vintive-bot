@@ -1,0 +1,26 @@
+# 환경·보안
+.env
+.env.*
+*.pem
+
+# Git
+.git
+.gitignore
+
+# 빌드·의존성 (이미지에서 재설치)
+node_modules
+npm-debug.log*
+
+# 문서·스크립트 (런타임 불필요)
+docs/
+scripts/
+*.md
+!README.md
+
+# 디버그·임시
+debug_*.png
+*.log
+
+# IDE
+.vscode
+.idea

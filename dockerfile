@@ -1,22 +1,45 @@
-# 1. Playwright + Node.js 20 버전이 포함된 공식 이미지 사용
-FROM mcr.microsoft.com/playwright:v1.41.2-jammy
+# =============================================================================
+# Vintive Bot - Multi-stage build for t3.small (2GB RAM)
+# Node 20 + Playwright + 한글 폰트
+# =============================================================================
 
-# 2. 작업 폴더 생성
+# -----------------------------------------------------------------------------
+# Stage 1: Builder (타입스크립트 빌드, devDependencies 포함)
+# -----------------------------------------------------------------------------
+FROM node:20-bookworm-slim AS builder
+
 WORKDIR /app
 
-# 3. 패키지 파일 먼저 복사 (캐시 효율을 위해)
+# 패키지 파일만 먼저 복사 (캐시 효율)
 COPY package*.json ./
-
-# 4. 의존성 설치 (ci 명령어가 더 빠르고 안정적)
 RUN npm ci
 
-# 5. 소스 코드 전체 복사
+# 소스 복사 및 빌드
 COPY . .
-
-# 6. 타입스크립트 빌드 (자바스크립트로 변환)
-# (tsconfig.json 설정에 따라 dist 폴더 등에 생성됨)
 RUN npx tsc
 
-# 7. 실행 명령어 (프로덕션 모드)
-# 개발할 땐 ts-node를 썼지만, 배포할 땐 node로 실행하는 게 정석입니다.
+# -----------------------------------------------------------------------------
+# Stage 2: Runtime (실행만, 최소 의존성)
+# -----------------------------------------------------------------------------
+# Playwright 공식 이미지: Chromium + Ubuntu 의존성 포함
+FROM mcr.microsoft.com/playwright:v1.41.2-jammy
+
+# 한글 폰트 (나눔) 설치
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    fonts-nanum \
+    fonts-nanum-coding \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# 프로덕션 의존성만 복사 (builder에서)
+COPY --from=builder /app/package*.json ./
+RUN npm ci --omit=dev
+
+# 빌드 결과물 복사
+COPY --from=builder /app/dist ./dist
+
+# 소스 내 .env는 복사하지 않음 (런타임에 환경변수 주입)
+# COPY --from=builder /app/.env .env
+
 CMD ["node", "dist/bot.js"]
