@@ -22,7 +22,7 @@ RUN npx tsc
 # Stage 2: Runtime (실행만, 최소 의존성)
 # -----------------------------------------------------------------------------
 # Playwright 공식 이미지: Chromium + Ubuntu 의존성 포함
-FROM mcr.microsoft.com/playwright:v1.41.2-jammy
+FROM mcr.microsoft.com/playwright:v1.58.2-jammy
 
 # 한글 폰트 (나눔) 설치
 RUN apt-get update && apt-get install -y --no-install-recommends \
