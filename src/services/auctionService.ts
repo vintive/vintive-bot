@@ -20,6 +20,29 @@ export async function getRunningProfiles(): Promise<Profile[]> {
   return (data || []) as Profile[];
 }
 
+/**
+ * 인스타 연동된 모든 프로필 조회 (자동 감지용)
+ * instagram_id + instagram_session 있으면 주기적으로 라이브 여부 확인
+ * 라이브 감지 시 bot_status를 RUNNING으로 전환
+ */
+export async function getMonitorableProfiles(): Promise<Profile[]> {
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("*")
+    .not("instagram_id", "is", null)
+    .not("instagram_session", "is", null);
+
+  if (error) {
+    console.error("[DB] 감시 대상 프로필 조회 실패:", error.message);
+    return [];
+  }
+
+  const profiles = (data || []) as Profile[];
+  return profiles.filter(
+    (p) => p.instagram_session && Array.isArray((p.instagram_session as any)?.cookies) && (p.instagram_session as any).cookies.length > 0,
+  );
+}
+
 /** 단일 프로필 조회 (상태 갱신용) */
 export async function getProfileById(profileId: string): Promise<Profile | null> {
   const { data, error } = await supabase

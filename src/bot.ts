@@ -101,6 +101,10 @@ async function processProfile(
         } catch (e) {}
 
         if (!isLiveOnScreen) {
+          if (botStatus === "RUNNING") {
+            await supabase.from("profiles").update({ bot_status: "STOPPED" }).eq("id", id);
+            console.log(`   🔴 [${instagram_id}] 라이브 종료 감지. 비활성화`);
+          }
           if (loopCount % 10 === 0) {
             const currentUrl = page.url();
             if (!currentUrl.includes("/live/")) {
@@ -125,6 +129,7 @@ async function processProfile(
             .from("profiles")
             .update({ bot_status: "RUNNING" })
             .eq("id", id);
+          console.log(`   🟢 [${instagram_id}] 라이브 감지! 자동 활성화`);
           await page.waitForTimeout(1000);
           continue;
         }
@@ -224,15 +229,15 @@ async function run() {
   );
 
   while (true) {
-    const profiles = await auctionService.getRunningProfiles();
+    const profiles = await auctionService.getMonitorableProfiles();
 
     if (profiles.length === 0) {
-      console.log("💤 RUNNING 프로필 없음. 60초 후 재확인...");
+      console.log("💤 인스타 연동된 프로필 없음. 60초 후 재확인...");
       await new Promise((r) => setTimeout(r, 60000));
       continue;
     }
 
-    console.log(`\n📋 ${profiles.length}명 감시 대상. 워커 배분 중...`);
+    console.log(`\n📋 ${profiles.length}명 감시 대상 (라이브 시 자동 활성화). 워커 배분 중...`);
 
     const workers: Profile[][] = Array.from(
       { length: concurrency },
