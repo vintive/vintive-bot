@@ -99,6 +99,9 @@ vintive_saas/
 - `PROFILE_TIME_SLICE_MS` — 프로필당 감시 시간 ms (기본: 90000)
 - (인스타 로그인 세션은 DB `profiles.instagram_session`에 저장)
 
+**하이브리드 모드 (기본):** 스카웃(15초 간격)으로 라이브 여부만 빠르게 체크 → 라이브 감지 시 해당 프로필만 전용 모니터 실행. **최대 지연 ~15초.**  
+**레거시 90초 회전:** `HYBRID_MODE=false` 시 사용. 프로필당 90초씩 순환.
+
 ### vintive_adminweb (웹) 전용
 
 - `NEXT_PUBLIC_SUPABASE_URL`

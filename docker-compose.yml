@@ -25,6 +25,10 @@ services:
       # t3.small 권장: 동시 2워커
       - BOT_CONCURRENCY=${BOT_CONCURRENCY:-2}
       - PROFILE_TIME_SLICE_MS=${PROFILE_TIME_SLICE_MS:-90000}
+      # 하이브리드 모드 (기본: 사용) - 스카웃 간격 15초, 동시 5개 체크
+      - HYBRID_MODE=${HYBRID_MODE:-true}
+      - SCOUT_INTERVAL_MS=${SCOUT_INTERVAL_MS:-15000}
+      - SCOUT_CONCURRENCY=${SCOUT_CONCURRENCY:-5}
 
     logging:
       driver: json-file

@@ -11,22 +11,39 @@ export function getKoreaTime(): string {
   });
 }
 
+/** 채팅이 아닌 UI 텍스트 패턴 (스토리, close friends 등) */
+const NON_CHAT_PATTERNS = [
+  /close friends/i,
+  /see everyday moments/i,
+  /viewer|시청자/i,
+  /pinned|고정됨/i,
+  /live|라이브/i,
+  /add a comment|댓글 달기/i,
+  /message|메시지/i,
+];
+
+/** 인스타그램 username 형식: 영문, 숫자, 밑줄, 점 */
+const USERNAME_REGEX = /^[a-zA-Z0-9._]{1,30}$/;
+
 export async function parseChatElement(
   element: Locator,
 ): Promise<ChatMessage | null> {
   try {
     const user = (await element.innerText()).trim();
-    if (!user) return null;
+    if (!user || !USERNAME_REGEX.test(user)) return null;
+
     const container = element.locator("xpath=../..");
     const fullText = (await container.innerText()).trim();
-    if (
-      fullText.includes("PINNED") ||
-      fullText.includes("고정됨") ||
-      fullText.length > 100
-    )
-      return null;
+    if (fullText.length > 150) return null;
+
+    for (const pat of NON_CHAT_PATTERNS) {
+      if (pat.test(fullText)) return null;
+    }
+
     const msg = fullText.replace(user, "").trim();
-    return msg ? { user, msg } : null;
+    if (!msg || msg.length > 120) return null;
+
+    return { user, msg };
   } catch (e) {
     return null;
   }

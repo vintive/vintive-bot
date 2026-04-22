@@ -76,6 +76,12 @@ SUPABASE_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 BOT_CONCURRENCY=2
 PROFILE_TIME_SLICE_MS=90000
 ADMINWEB_BASE_URL=https://vintive-adminweb.vercel.app
+
+# 하이브리드 모드 (기본: 사용) - 지연 최소화 (~15초)
+HYBRID_MODE=true
+SCOUT_INTERVAL_MS=15000
+SCOUT_CONCURRENCY=5
+# t3.small 메모리 부족 시 SCOUT_CONCURRENCY=3 권장
 ```
 
 ---
