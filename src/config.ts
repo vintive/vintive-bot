@@ -39,4 +39,11 @@ export const CONFIG = {
 
   /** 하이브리드 모드 사용 여부 */
   HYBRID_MODE: process.env.HYBRID_MODE !== "false",
+
+  /**
+   * Playwright 브라우저 채널 (예: "chrome", "msedge")
+   * - 비워두면 Playwright 번들 Chromium 사용 (프로덕션/EC2 기본값)
+   * - 로컬에서 번들 다운로드가 막힐 때 "chrome"으로 설정하면 시스템 Chrome 사용
+   */
+  BROWSER_CHANNEL: process.env.BROWSER_CHANNEL || undefined,
 };

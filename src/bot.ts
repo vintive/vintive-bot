@@ -30,6 +30,7 @@ async function quickCheckIsLive(profile: Profile): Promise<boolean> {
 
   const browser = await chromium.launch({
     headless: true,
+    channel: CONFIG.BROWSER_CHANNEL,
     args: [
       "--disable-dev-shm-usage",
       "--no-sandbox",
@@ -86,6 +87,7 @@ async function runMonitorUntilLiveEnds(profile: Profile): Promise<void> {
 
   const browser = await chromium.launch({
     headless: true,
+    channel: CONFIG.BROWSER_CHANNEL,
     args: [
       "--disable-dev-shm-usage",
       "--no-sandbox",
@@ -229,6 +231,7 @@ async function processProfile(
   // Docker/Linux 최적화: /dev/shm 부족 방지, 메모리 절약, 좀비 프로세스 방지
   const browser = await chromium.launch({
     headless: true,
+    channel: CONFIG.BROWSER_CHANNEL,
     args: [
       "--disable-dev-shm-usage",  // Docker /dev/shm 64MB 부족 방지
       "--no-sandbox",
