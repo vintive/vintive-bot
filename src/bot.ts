@@ -3,6 +3,7 @@ import { CONFIG } from "./config";
 import * as auctionService from "./services/auctionService";
 import * as browserService from "./services/browserService";
 import { parseSessionForPlaywright } from "./utils/sessionUtils";
+import { findOrderedSlot } from "./services/orderParser";
 import { supabase } from "./database";
 import type { Profile } from "./types";
 
@@ -160,12 +161,7 @@ async function runMonitorUntilLiveEnds(profile: Profile): Promise<void> {
             const timeStr = browserService.getKoreaTime();
             console.log(`[${timeStr}] [${instagram_id}] 👂 ${user}: ${msg}`);
             auctionService.saveChatLog(user, msg);
-            if (
-              msg.includes("1") ||
-              msg.includes("2") ||
-              msg.includes("저요") ||
-              msg.includes("구매")
-            ) {
+            if (findOrderedSlot(msg, currentActiveSlots)) {
               console.log(`   🔥 [주문 감지!] 처리 시작...`);
               const registeredSlotId = await auctionService.processCandidate(
                 user,
@@ -348,12 +344,7 @@ async function processProfile(
             console.log(`[${timeStr}] [${instagram_id}] 👂 ${user}: ${msg}`);
             auctionService.saveChatLog(user, msg);
 
-            if (
-              msg.includes("1") ||
-              msg.includes("2") ||
-              msg.includes("저요") ||
-              msg.includes("구매")
-            ) {
+            if (findOrderedSlot(msg, currentActiveSlots)) {
               console.log(`   🔥 [주문 감지!] 처리 시작...`);
               const registeredSlotId = await auctionService.processCandidate(
                 user,

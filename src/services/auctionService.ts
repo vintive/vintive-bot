@@ -3,6 +3,7 @@ import { ProductSlot, Candidate, WinningBid, Profile } from "../types";
 import { BrowserContext } from "playwright";
 import * as browserService from "./browserService";
 import { CONFIG } from "../config";
+import { findOrderedSlot } from "./orderParser";
 
 /** bot_status=RUNNING이고 instagram_id가 있는 모든 프로필 조회 (instagram_session 포함) */
 export async function getRunningProfiles(): Promise<Profile[]> {
@@ -80,33 +81,31 @@ export async function processCandidate(
 ): Promise<number | null> {
   if (!activeSlots.length) return null;
 
-  for (const slot of activeSlots) {
-    const targetNum = String(slot.slot_number);
-    if (message.includes(targetNum)) {
-      try {
-        const { error } = await supabase.from("candidates").insert({
-          slot_id: slot.id,
-          username: username,
-          message: message,
-          is_valid: true,
-        });
+  const slot = findOrderedSlot(message, activeSlots);
+  if (!slot) return null;
+  const targetNum = String(slot.slot_number);
 
-        if (error) {
-          console.log(`   ❌ [DEBUG] 후보 INSERT 실패: ${error.message}`);
-          return null;
-        }
+  try {
+    const { error } = await supabase.from("candidates").insert({
+      slot_id: slot.id,
+      username: username,
+      message: message,
+      is_valid: true,
+    });
 
-        console.log(
-          `   🙋 [후보 등록 완료] ${username} -> ${targetNum}번 줄 서기 성공!`,
-        );
-        return slot.id;
-      } catch (e) {
-        console.log(`   ❌ [DEBUG] 예외 발생:`, e);
-        return null;
-      }
+    if (error) {
+      console.log(`   ❌ [DEBUG] 후보 INSERT 실패: ${error.message}`);
+      return null;
     }
+
+    console.log(
+      `   🙋 [후보 등록 완료] ${username} -> ${targetNum}번 줄 서기 성공!`,
+    );
+    return slot.id;
+  } catch (e) {
+    console.log(`   ❌ [DEBUG] 예외 발생:`, e);
+    return null;
   }
-  return null;
 }
 
 export async function saveChatLog(username: string, message: string) {
