@@ -143,3 +143,6 @@ vite.config.ts.timestamp-*
 
 # Claude Code 로컬 설정 (개인용, 미추적)
 .claude/settings.local.json
+
+# macOS
+.DS_Store
