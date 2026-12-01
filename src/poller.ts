@@ -34,6 +34,7 @@ type Seller = {
 
 const sellers = new Map<string, Seller>();
 let slowUntil = 0;
+let lastSellerCount = -1;
 
 function maxUsagePct(headers: Headers): number {
   let max = 0;
@@ -112,6 +113,10 @@ async function loadSellers() {
     }
   }
   for (const id of sellers.keys()) if (!alive.has(id)) sellers.delete(id);
+  if (sellers.size !== lastSellerCount) {
+    console.log(`👥 [poller] 감시 대상 셀러 ${sellers.size}명`);
+    lastSellerCount = sellers.size;
+  }
 }
 
 async function ingest(s: Seller, c: { id: string; username: string; text: string }) {
