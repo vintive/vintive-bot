@@ -3,6 +3,11 @@
 Newest entry on top. See `CLAUDE.md` for when to add an entry here vs. a ticket.
 
 ---
+## 2026-12-01 - 저장소 이름 변경 (vintive_saas → vintive-bot, vintive_adminweb → vintive-web)
+- 이름이 실제 역할과 맞지 않았음: saas에는 주문 감지 봇만, adminweb에는 관리자 화면 외에 결제 페이지·계정 연동 API·크롬 확장까지 들어 있음.
+- "주문을 잡는 쪽 = bot, 사람이 쓰는 화면과 API = web"으로 구분. GitHub 관례대로 하이픈 사용.
+- 예전 주소는 GitHub이 자동 연결하지만, 같은 이름으로 새 저장소를 만들면 연결이 끊기므로 예전 이름은 재사용하지 말 것.
+
 ## 2026-12-01 - 저장소 공개 전환
 - 이력서·포트폴리오에서 실제 코드를 보여주기 위해 vintive_saas, vintive_adminweb을 공개로 전환함.
 - 전환 전 gitleaks로 전체 커밋 기록을 검사했고 실제 키는 없었음. 봇이 남긴 인스타 디버그 캡처 2장은 대화 상대 프로필이 보여 삭제함.
