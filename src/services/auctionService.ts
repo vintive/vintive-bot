@@ -31,7 +31,9 @@ export async function getMonitorableProfiles(): Promise<Profile[]> {
     .from("profiles")
     .select("*")
     .not("instagram_id", "is", null)
-    .not("instagram_session", "is", null);
+    .not("instagram_session", "is", null)
+    // OAuth 연동 셀러는 공식 API 폴러(poller.ts)가 처리하므로 봇 감시에서 제외
+    .is("instagram_access_token", null);
 
   if (error) {
     console.error("[DB] 감시 대상 프로필 조회 실패:", error.message);

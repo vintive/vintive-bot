@@ -1,0 +1,272 @@
+import { CONFIG } from "./config";
+import { supabase } from "./database";
+import { pickLiveMedia, selectNewComments } from "./services/liveComments";
+import { isWithinSchedule, parseSchedule, ScheduleWindow } from "./services/schedule";
+
+/**
+ * 공식 API 폴러: OAuth로 연동된 셀러의 라이브 댓글을 주기적으로 조회해
+ * adminweb의 /api/instagram/ingest로 전달한다. (웹훅 live_comments는 개발 모드에서 오지 않아 대체)
+ * Playwright를 쓰지 않는다.
+ */
+
+const GRAPH = "https://graph.facebook.com/v27.0";
+const LIVE_MAX_AGE_MS = 6 * 3600_000;
+const SELLER_REFRESH_MS = 60_000;
+const LIVE_CHECK_MS = 30_000;
+const IDLE_LIVE_CHECK_MS = 5 * 60_000; // 시간대 밖: 예정 밖 방송도 5분 안에는 감지
+const RECENT_LIVE_MS = 30 * 60_000; // 라이브가 감지·활동한 뒤 빠른 감시를 유지하는 시간
+const ACTIVE_POLL_MS = 4_000;
+const IDLE_POLL_MS = 20_000;
+const ACTIVE_WINDOW_MS = 120_000;
+const TOKEN_ERROR_PAUSE_MS = 10 * 60_000;
+const USAGE_WARN_PCT = 80;
+const BACKOFF_MS = 5 * 60_000;
+
+type Seller = {
+  id: string;
+  igId: string;
+  token: string;
+  username?: string;
+  liveId: string | null;
+  seen: Set<string>;
+  nextLiveCheck: number;
+  nextCommentPoll: number;
+  lastCommentAt: number;
+  liveSeenAt: number;
+  pausedUntil: number;
+  schedule: ScheduleWindow[];
+  watchUntil: number;
+  fast: boolean | null; // 마지막으로 로그에 남긴 감시 모드(빠름/느림)
+};
+
+const sellers = new Map<string, Seller>();
+let slowUntil = 0;
+let lastSellerCount = -1;
+
+function maxUsagePct(headers: Headers): number {
+  let max = 0;
+  const app = headers.get("x-app-usage");
+  const biz = headers.get("x-business-use-case-usage");
+  try {
+    if (app) {
+      const u = JSON.parse(app);
+      max = Math.max(max, u.call_count ?? 0, u.total_time ?? 0, u.total_cputime ?? 0);
+    }
+    if (biz) {
+      for (const list of Object.values(JSON.parse(biz)) as any[]) {
+        for (const u of list) {
+          max = Math.max(max, u.call_count ?? 0, u.total_time ?? 0, u.total_cputime ?? 0);
+        }
+      }
+    }
+  } catch {
+    // 사용량 헤더 파싱 실패는 무시
+  }
+  return max;
+}
+
+class GraphError extends Error {
+  constructor(message: string, public code?: number) {
+    super(message);
+  }
+}
+
+async function graphGet(path: string, params: Record<string, string>, token: string) {
+  const q = new URLSearchParams({ ...params, access_token: token });
+  const res = await fetch(`${GRAPH}/${path}?${q.toString()}`, {
+    signal: AbortSignal.timeout(10_000),
+  });
+  const pct = maxUsagePct(res.headers);
+  if (pct >= USAGE_WARN_PCT) {
+    slowUntil = Date.now() + BACKOFF_MS;
+    console.warn(`⚠️ [레이트리밋] 사용량 ${pct}% → 5분간 조회 간격을 늘립니다.`);
+  }
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new GraphError(data?.error?.message || `HTTP ${res.status}`, data?.error?.code);
+  }
+  return data;
+}
+
+async function fetchSellerRows() {
+  const base = supabase
+    .from("profiles")
+    .select("id, instagram_user_id, instagram_access_token, live_schedule, watch_until")
+    .not("instagram_user_id", "is", null)
+    .not("instagram_access_token", "is", null);
+  const res = await base;
+  if (!res.error) return res.data as any[];
+
+  // 마이그레이션 007 적용 전에는 새 컬럼이 없어 조회가 실패하므로 기본 컬럼만으로 다시 시도한다.
+  console.warn("[poller] 시간대 컬럼 조회 실패, 기본 컬럼으로 재시도:", res.error.message);
+  const fallback = await supabase
+    .from("profiles")
+    .select("id, instagram_user_id, instagram_access_token")
+    .not("instagram_user_id", "is", null)
+    .not("instagram_access_token", "is", null);
+  if (fallback.error) {
+    console.error("[poller] 셀러 조회 실패:", fallback.error.message);
+    return null;
+  }
+  return fallback.data as any[];
+}
+
+async function loadSellers() {
+  const rows = await fetchSellerRows();
+  if (!rows) return;
+  const alive = new Set<string>();
+  for (const p of rows) {
+    alive.add(p.id);
+    const schedule = parseSchedule(p.live_schedule);
+    const watchUntil = p.watch_until ? Date.parse(p.watch_until) || 0 : 0;
+    const cur = sellers.get(p.id);
+    if (cur) {
+      cur.igId = p.instagram_user_id;
+      cur.token = p.instagram_access_token;
+      // 설정이 바뀌면(예: "지금 방송 시작") 바로 라이브 여부를 다시 확인한다.
+      if (watchUntil !== cur.watchUntil || JSON.stringify(schedule) !== JSON.stringify(cur.schedule)) {
+        cur.nextLiveCheck = 0;
+      }
+      cur.schedule = schedule;
+      cur.watchUntil = watchUntil;
+    } else {
+      sellers.set(p.id, {
+        id: p.id,
+        igId: p.instagram_user_id,
+        token: p.instagram_access_token,
+        liveId: null,
+        seen: new Set(),
+        nextLiveCheck: 0,
+        nextCommentPoll: 0,
+        lastCommentAt: 0,
+        liveSeenAt: 0,
+        pausedUntil: 0,
+        schedule,
+        watchUntil,
+        fast: null,
+      });
+    }
+  }
+  for (const id of sellers.keys()) if (!alive.has(id)) sellers.delete(id);
+  if (sellers.size !== lastSellerCount) {
+    console.log(`👥 [poller] 감시 대상 셀러 ${sellers.size}명`);
+    lastSellerCount = sellers.size;
+  }
+}
+
+async function ingest(s: Seller, c: { id: string; username: string; text: string }) {
+  const base = process.env.INGEST_BASE_URL || CONFIG.ADMINWEB_BASE_URL;
+  const res = await fetch(`${base}/api/instagram/ingest`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${process.env.INGEST_SECRET}`,
+    },
+    body: JSON.stringify({
+      igUserId: s.igId,
+      commentId: c.id,
+      username: c.username,
+      text: c.text,
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new Error(`ingest HTTP ${res.status}`);
+}
+
+async function tick(s: Seller, now: number) {
+  if (now < s.pausedUntil) return;
+  const slow = now < slowUntil ? 3 : 1;
+
+  try {
+    if (!s.username) {
+      s.username = (await graphGet(s.igId, { fields: "username" }, s.token)).username;
+    }
+
+    // 빠른 감시: 방송 시간대 안, "지금 방송 시작"으로 켠 동안, 또는 라이브가 감지·활동한 직후
+    const closeMode = () =>
+      isWithinSchedule(s.schedule, now) ||
+      now < s.watchUntil ||
+      (s.liveId !== null &&
+        now - Math.max(s.lastCommentAt, s.liveSeenAt) < RECENT_LIVE_MS);
+
+    const checkedLive = now >= s.nextLiveCheck;
+    if (checkedLive) {
+      const live = await graphGet(
+        `${s.igId}/live_media`,
+        { fields: "id,timestamp" },
+        s.token,
+      );
+      const liveId = pickLiveMedia(live.data ?? [], now, LIVE_MAX_AGE_MS);
+      if (liveId !== s.liveId) {
+        console.log(`📡 [${s.username}] 라이브 대상 변경: ${s.liveId} → ${liveId}`);
+        s.liveId = liveId;
+        s.liveSeenAt = now;
+      }
+      const fast = closeMode();
+      if (fast !== s.fast) {
+        console.log(
+          `⏱️ [${s.username}] 감시 모드: ${fast ? "빠름(30초)" : "느림(5분)"}`,
+        );
+        s.fast = fast;
+      }
+      s.nextLiveCheck = now + (fast ? LIVE_CHECK_MS : IDLE_LIVE_CHECK_MS) * slow;
+      // 느린 감시 중에도 확인 때마다 댓글을 한 번 읽어, 댓글이 있으면(=방송 중) 빠른 감시로 전환한다.
+      s.nextCommentPoll = 0;
+    }
+
+    if (s.liveId && (checkedLive || closeMode()) && now >= s.nextCommentPoll) {
+      const res = await graphGet(
+        `${s.liveId}/comments`,
+        { fields: "id,text,username,timestamp", limit: "50" },
+        s.token,
+      );
+      const comments = res.data ?? [];
+      if (comments.length > 0) s.lastCommentAt = now;
+
+      for (const c of selectNewComments(comments, s.seen, s.username)) {
+        try {
+          await ingest(s, c);
+          s.seen.add(c.id);
+          console.log(`🙋 [${s.username}] ${c.username}: ${c.text}`);
+        } catch (e: any) {
+          console.error(`❌ [${s.username}] ingest 실패(다음 주기에 재시도): ${e.message}`);
+        }
+      }
+      if (s.seen.size > 5000) s.seen.clear();
+
+      const active = now - s.lastCommentAt < ACTIVE_WINDOW_MS;
+      s.nextCommentPoll = now + (active ? ACTIVE_POLL_MS : IDLE_POLL_MS) * slow;
+    }
+  } catch (e: any) {
+    console.error(`❌ [${s.username ?? s.igId}] 조회 실패: ${e.message}`);
+    if (e instanceof GraphError && e.code === 190) {
+      s.pausedUntil = now + TOKEN_ERROR_PAUSE_MS;
+      console.error("   토큰이 유효하지 않아 10분간 건너뜁니다. 재연동이 필요합니다.");
+    } else {
+      s.pausedUntil = now + 15_000;
+    }
+  }
+}
+
+async function main() {
+  if (!process.env.INGEST_SECRET) {
+    console.error("❌ INGEST_SECRET이 없습니다.");
+    process.exit(1);
+  }
+  console.log("🚀 Vintive 라이브 댓글 폴러 시작 (공식 API)");
+  let nextRefresh = 0;
+  for (;;) {
+    const now = Date.now();
+    if (now >= nextRefresh) {
+      await loadSellers();
+      nextRefresh = now + SELLER_REFRESH_MS;
+    }
+    for (const s of sellers.values()) await tick(s, Date.now());
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+main().catch((e) => {
+  console.error("폴러 치명적 오류:", e);
+  process.exit(1);
+});

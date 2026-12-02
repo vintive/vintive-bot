@@ -38,3 +38,27 @@ services:
 
     # Chromium /dev/shm: 기본 64MB는 부족. 512MB로 증설 (t3.small 2GB 대비)
     shm_size: "512mb"
+
+  # 공식 API 폴러 (Playwright 없음, 가벼움). OAuth 연동 셀러의 라이브 댓글을 조회해 adminweb에 전달
+  poller:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: vintive-poller
+    restart: always
+    command: ["node", "dist/poller.js"]
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    environment:
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_KEY=${SUPABASE_KEY}
+      - ADMINWEB_BASE_URL=${ADMINWEB_BASE_URL:-https://vintive-adminweb.vercel.app}
+      - INGEST_BASE_URL=${INGEST_BASE_URL:-}
+      - INGEST_SECRET=${INGEST_SECRET}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
