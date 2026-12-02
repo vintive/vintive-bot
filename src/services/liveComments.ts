@@ -49,3 +49,10 @@ export function pickLiveMedia(
 export function needsNextPage(page: LiveComment[], seen: Set<string>): boolean {
   return page.length > 0 && page.every((c) => !!c.id && !seen.has(c.id));
 }
+
+/** 배열을 size개씩 나눈다. (순서 유지) */
+export function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
