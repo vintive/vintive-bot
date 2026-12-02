@@ -36,6 +36,7 @@ type Seller = {
   pausedUntil: number;
   schedule: ScheduleWindow[];
   watchUntil: number;
+  fast: boolean | null; // 마지막으로 로그에 남긴 감시 모드(빠름/느림)
 };
 
 const sellers = new Map<string, Seller>();
@@ -142,6 +143,7 @@ async function loadSellers() {
         pausedUntil: 0,
         schedule,
         watchUntil,
+        fast: null,
       });
     }
   }
@@ -200,7 +202,14 @@ async function tick(s: Seller, now: number) {
         s.liveId = liveId;
         s.liveSeenAt = now;
       }
-      s.nextLiveCheck = now + (closeMode() ? LIVE_CHECK_MS : IDLE_LIVE_CHECK_MS) * slow;
+      const fast = closeMode();
+      if (fast !== s.fast) {
+        console.log(
+          `⏱️ [${s.username}] 감시 모드: ${fast ? "빠름(30초)" : "느림(5분)"}`,
+        );
+        s.fast = fast;
+      }
+      s.nextLiveCheck = now + (fast ? LIVE_CHECK_MS : IDLE_LIVE_CHECK_MS) * slow;
       // 느린 감시 중에도 확인 때마다 댓글을 한 번 읽어, 댓글이 있으면(=방송 중) 빠른 감시로 전환한다.
       s.nextCommentPoll = 0;
     }
