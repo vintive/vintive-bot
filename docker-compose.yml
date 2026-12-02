@@ -42,14 +42,13 @@ services:
     # Chromium /dev/shm: 기본 64MB는 부족. 512MB로 증설 (t3.small 2GB 대비)
     shm_size: "512mb"
 
-  # 공식 API 폴러 (Playwright 없음, 가벼움). OAuth 연동 셀러의 라이브 댓글을 조회해 adminweb에 전달
+  # 공식 API 폴러 (Playwright 없음, Dockerfile.poller로 빌드해 이미지 약 225MB). OAuth 연동 셀러의 라이브 댓글을 조회해 adminweb에 전달
   poller:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.poller
     container_name: vintive-poller
     restart: always
-    command: ["node", "dist/poller.js"]
     deploy:
       resources:
         limits:

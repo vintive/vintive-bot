@@ -1,0 +1,37 @@
+# =============================================================================
+# Vintive Poller - 공식 API 라이브 댓글 폴러 전용 이미지
+# Node만 사용 (Playwright·Chromium·폰트 없음). 레거시 봇은 Dockerfile 사용.
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Stage 1: Builder (타입스크립트 빌드, devDependencies 포함)
+# -----------------------------------------------------------------------------
+FROM node:20-bookworm-slim AS builder
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm ci
+
+COPY . .
+RUN npx tsc
+
+# -----------------------------------------------------------------------------
+# Stage 2: Runtime (실행만, 운영 의존성만)
+# -----------------------------------------------------------------------------
+FROM node:20-bookworm-slim
+
+ENV NODE_ENV=production \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+
+WORKDIR /app
+
+COPY --from=builder /app/package*.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+
+COPY --from=builder /app/dist ./dist
+
+# 읽기만 하면 되므로 root가 아닌 사용자로 실행
+USER node
+
+CMD ["node", "dist/poller.js"]
