@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { selectNewComments, pickLiveMedia } from "../src/services/liveComments.ts";
+import { selectNewComments, pickLiveMedia, needsNextPage } from "../src/services/liveComments.ts";
 
 const c = (id: string, text: string, username = "buyer") => ({ id, text, username });
 
@@ -33,4 +33,13 @@ test("가장 최근의 방송 후보를 고르고 오래된 항목은 버린다"
   ];
   assert.equal(pickLiveMedia(items, now, 6 * 3600_000), "b");
   assert.equal(pickLiveMedia([items[0]], now, 6 * 3600_000), null);
+});
+
+test("페이지가 전부 새 댓글이면 다음 페이지를 읽는다", () => {
+  assert.equal(needsNextPage([c("3", "1번"), c("2", "2번")], new Set()), true);
+});
+
+test("이미 본 댓글이 섞여 있거나 비어 있으면 더 읽지 않는다", () => {
+  assert.equal(needsNextPage([c("3", "1번"), c("2", "2번")], new Set(["2"])), false);
+  assert.equal(needsNextPage([], new Set()), false);
 });

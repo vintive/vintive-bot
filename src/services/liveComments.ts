@@ -41,3 +41,11 @@ export function pickLiveMedia(
   }
   return best?.id ?? null;
 }
+
+/**
+ * 한 번에 가져온 댓글 페이지가 전부 처음 보는 댓글이면 그보다 오래된 새 댓글이 더 있을 수 있어
+ * 다음 페이지를 이어서 읽어야 한다. (댓글이 한 번에 limit보다 많이 몰린 경우)
+ */
+export function needsNextPage(page: LiveComment[], seen: Set<string>): boolean {
+  return page.length > 0 && page.every((c) => !!c.id && !seen.has(c.id));
+}

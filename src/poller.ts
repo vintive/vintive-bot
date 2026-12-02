@@ -1,6 +1,6 @@
 import { CONFIG } from "./config";
 import { supabase } from "./database";
-import { pickLiveMedia, selectNewComments } from "./services/liveComments";
+import { needsNextPage, pickLiveMedia, selectNewComments } from "./services/liveComments";
 import { isWithinSchedule, parseSchedule, ScheduleWindow } from "./services/schedule";
 
 /**
@@ -41,32 +41,39 @@ type Seller = {
   lastError: string | null;
   reportedAt: number;
   reportedKey: string;
+  calls: number[]; // 최근 1시간 Graph API 호출 시각
+  usage: { callCount: number; cpuTime: number; totalTime: number };
+  ingestMs: number; // 최근 ingest 지연(이동 평균)
+  summaryAt: number;
 };
 
 const sellers = new Map<string, Seller>();
 let slowUntil = 0;
 let lastSellerCount = -1;
 
-function maxUsagePct(headers: Headers): number {
-  let max = 0;
-  const app = headers.get("x-app-usage");
-  const biz = headers.get("x-business-use-case-usage");
+type Usage = { callCount: number; cpuTime: number; totalTime: number };
+
+/** x-business-use-case-usage / x-app-usage 헤더의 사용률(%)을 읽는다. */
+function parseUsage(headers: Headers): Usage {
+  const out: Usage = { callCount: 0, cpuTime: 0, totalTime: 0 };
+  const take = (u: any) => {
+    out.callCount = Math.max(out.callCount, u?.call_count ?? 0);
+    out.cpuTime = Math.max(out.cpuTime, u?.total_cputime ?? 0);
+    out.totalTime = Math.max(out.totalTime, u?.total_time ?? 0);
+  };
   try {
-    if (app) {
-      const u = JSON.parse(app);
-      max = Math.max(max, u.call_count ?? 0, u.total_time ?? 0, u.total_cputime ?? 0);
-    }
+    const app = headers.get("x-app-usage");
+    if (app) take(JSON.parse(app));
+    const biz = headers.get("x-business-use-case-usage");
     if (biz) {
       for (const list of Object.values(JSON.parse(biz)) as any[]) {
-        for (const u of list) {
-          max = Math.max(max, u.call_count ?? 0, u.total_time ?? 0, u.total_cputime ?? 0);
-        }
+        for (const u of list) take(u);
       }
     }
   } catch {
     // 사용량 헤더 파싱 실패는 무시
   }
-  return max;
+  return out;
 }
 
 class GraphError extends Error {
@@ -75,12 +82,15 @@ class GraphError extends Error {
   }
 }
 
-async function graphGet(path: string, params: Record<string, string>, token: string) {
-  const q = new URLSearchParams({ ...params, access_token: token });
-  const res = await fetch(`${GRAPH}/${path}?${q.toString()}`, {
-    signal: AbortSignal.timeout(10_000),
-  });
-  const pct = maxUsagePct(res.headers);
+async function graphFetch(url: string, s?: Seller) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  if (s) {
+    const now = Date.now();
+    s.calls.push(now);
+    s.calls = s.calls.filter((t) => now - t < 3600_000);
+    s.usage = parseUsage(res.headers);
+  }
+  const pct = Math.max(...Object.values(parseUsage(res.headers)));
   if (pct >= USAGE_WARN_PCT) {
     slowUntil = Date.now() + BACKOFF_MS;
     console.warn(`⚠️ [레이트리밋] 사용량 ${pct}% → 5분간 조회 간격을 늘립니다.`);
@@ -90,6 +100,11 @@ async function graphGet(path: string, params: Record<string, string>, token: str
     throw new GraphError(data?.error?.message || `HTTP ${res.status}`, data?.error?.code);
   }
   return data;
+}
+
+async function graphGet(path: string, params: Record<string, string>, token: string, s?: Seller) {
+  const q = new URLSearchParams({ ...params, access_token: token });
+  return graphFetch(`${GRAPH}/${path}?${q.toString()}`, s);
 }
 
 async function fetchSellerRows() {
@@ -152,6 +167,10 @@ async function loadSellers() {
         lastError: null,
         reportedAt: 0,
         reportedKey: "",
+        calls: [],
+        usage: { callCount: 0, cpuTime: 0, totalTime: 0 },
+        ingestMs: 0,
+        summaryAt: Date.now(),
       });
     }
   }
@@ -178,12 +197,18 @@ async function reportStatus(s: Seller, now: number) {
     lastCheckAt: iso(s.lastLiveCheckAt),
     error: s.lastError,
   };
+  // 사용량 같은 계속 바뀌는 값은 변경 감지(key)에서 빼고, 60초마다 기록할 때만 함께 저장한다.
   const key = JSON.stringify(core);
   if (key === s.reportedKey && now - s.reportedAt < 60_000) return;
+  const metrics = {
+    usage: s.usage,
+    calls1h: Math.round(s.calls.length / 10) * 10,
+    ingestMs: s.ingestMs || null,
+  };
 
   const { error } = await supabase
     .from("profiles")
-    .update({ watch_state: { ...core, heartbeatAt: new Date(now).toISOString() } })
+    .update({ watch_state: { ...core, ...metrics, heartbeatAt: new Date(now).toISOString() } })
     .eq("id", s.id);
   s.reportedAt = now;
   s.reportedKey = key;
@@ -194,6 +219,7 @@ async function reportStatus(s: Seller, now: number) {
 }
 
 async function ingest(s: Seller, c: { id: string; username: string; text: string }) {
+  const started = Date.now();
   const base = process.env.INGEST_BASE_URL || CONFIG.ADMINWEB_BASE_URL;
   const res = await fetch(`${base}/api/instagram/ingest`, {
     method: "POST",
@@ -210,6 +236,8 @@ async function ingest(s: Seller, c: { id: string; username: string; text: string
     signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) throw new Error(`ingest HTTP ${res.status}`);
+  const ms = Date.now() - started;
+  s.ingestMs = s.ingestMs ? Math.round(s.ingestMs * 0.8 + ms * 0.2) : ms;
 }
 
 async function tick(s: Seller, now: number) {
@@ -221,7 +249,7 @@ async function tick(s: Seller, now: number) {
 
   try {
     if (!s.username) {
-      s.username = (await graphGet(s.igId, { fields: "username" }, s.token)).username;
+      s.username = (await graphGet(s.igId, { fields: "username" }, s.token, s)).username;
     }
 
     // 빠른 감시: 방송 시간대 안, "지금 방송 시작"으로 켠 동안, 또는 라이브가 감지·활동한 직후
@@ -237,6 +265,7 @@ async function tick(s: Seller, now: number) {
         `${s.igId}/live_media`,
         { fields: "id,timestamp" },
         s.token,
+        s,
       );
       const liveId = pickLiveMedia(live.data ?? [], now, LIVE_MAX_AGE_MS);
       if (liveId !== s.liveId) {
@@ -258,12 +287,18 @@ async function tick(s: Seller, now: number) {
     }
 
     if (s.liveId && (checkedLive || closeMode()) && now >= s.nextCommentPoll) {
-      const res = await graphGet(
+      let res = await graphGet(
         `${s.liveId}/comments`,
         { fields: "id,text,username,timestamp", limit: "50" },
         s.token,
+        s,
       );
-      const comments = res.data ?? [];
+      const comments: any[] = [...(res.data ?? [])];
+      // 한 번에 50개보다 많이 몰렸으면(전부 새 댓글) 다음 페이지를 이어서 읽는다. (최대 5쪽)
+      for (let page = 1; page < 5 && res.paging?.next && needsNextPage(res.data ?? [], s.seen); page++) {
+        res = await graphFetch(res.paging.next, s);
+        comments.push(...(res.data ?? []));
+      }
       if (comments.length > 0) s.lastCommentAt = now;
 
       for (const c of selectNewComments(comments, s.seen, s.username)) {
@@ -290,6 +325,12 @@ async function tick(s: Seller, now: number) {
     } else {
       s.pausedUntil = now + 15_000;
     }
+  }
+  if (now - s.summaryAt >= 3600_000) {
+    console.log(
+      `📈 [${s.username ?? s.igId}] 최근 1시간 API 호출 ${s.calls.length}회, 사용률 호출 ${s.usage.callCount}% / CPU ${s.usage.cpuTime}% / 시간 ${s.usage.totalTime}%, ingest 평균 ${s.ingestMs || "-"}ms`,
+    );
+    s.summaryAt = now;
   }
   await reportStatus(s, now);
 }
