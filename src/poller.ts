@@ -1,6 +1,7 @@
 import { CONFIG } from "./config";
 import { supabase } from "./database";
 import { pickLiveMedia, selectNewComments } from "./services/liveComments";
+import { isWithinSchedule, parseSchedule, ScheduleWindow } from "./services/schedule";
 
 /**
  * 공식 API 폴러: OAuth로 연동된 셀러의 라이브 댓글을 주기적으로 조회해
@@ -12,6 +13,8 @@ const GRAPH = "https://graph.facebook.com/v27.0";
 const LIVE_MAX_AGE_MS = 6 * 3600_000;
 const SELLER_REFRESH_MS = 60_000;
 const LIVE_CHECK_MS = 30_000;
+const IDLE_LIVE_CHECK_MS = 5 * 60_000; // 시간대 밖: 예정 밖 방송도 5분 안에는 감지
+const RECENT_LIVE_MS = 30 * 60_000; // 라이브가 감지·활동한 뒤 빠른 감시를 유지하는 시간
 const ACTIVE_POLL_MS = 4_000;
 const IDLE_POLL_MS = 20_000;
 const ACTIVE_WINDOW_MS = 120_000;
@@ -29,7 +32,10 @@ type Seller = {
   nextLiveCheck: number;
   nextCommentPoll: number;
   lastCommentAt: number;
+  liveSeenAt: number;
   pausedUntil: number;
+  schedule: ScheduleWindow[];
+  watchUntil: number;
 };
 
 const sellers = new Map<string, Seller>();
@@ -81,23 +87,47 @@ async function graphGet(path: string, params: Record<string, string>, token: str
   return data;
 }
 
-async function loadSellers() {
-  const { data, error } = await supabase
+async function fetchSellerRows() {
+  const base = supabase
+    .from("profiles")
+    .select("id, instagram_user_id, instagram_access_token, live_schedule, watch_until")
+    .not("instagram_user_id", "is", null)
+    .not("instagram_access_token", "is", null);
+  const res = await base;
+  if (!res.error) return res.data as any[];
+
+  // 마이그레이션 007 적용 전에는 새 컬럼이 없어 조회가 실패하므로 기본 컬럼만으로 다시 시도한다.
+  console.warn("[poller] 시간대 컬럼 조회 실패, 기본 컬럼으로 재시도:", res.error.message);
+  const fallback = await supabase
     .from("profiles")
     .select("id, instagram_user_id, instagram_access_token")
     .not("instagram_user_id", "is", null)
     .not("instagram_access_token", "is", null);
-  if (error) {
-    console.error("[poller] 셀러 조회 실패:", error.message);
-    return;
+  if (fallback.error) {
+    console.error("[poller] 셀러 조회 실패:", fallback.error.message);
+    return null;
   }
+  return fallback.data as any[];
+}
+
+async function loadSellers() {
+  const rows = await fetchSellerRows();
+  if (!rows) return;
   const alive = new Set<string>();
-  for (const p of data ?? []) {
+  for (const p of rows) {
     alive.add(p.id);
+    const schedule = parseSchedule(p.live_schedule);
+    const watchUntil = p.watch_until ? Date.parse(p.watch_until) || 0 : 0;
     const cur = sellers.get(p.id);
     if (cur) {
       cur.igId = p.instagram_user_id;
       cur.token = p.instagram_access_token;
+      // 설정이 바뀌면(예: "지금 방송 시작") 바로 라이브 여부를 다시 확인한다.
+      if (watchUntil !== cur.watchUntil || JSON.stringify(schedule) !== JSON.stringify(cur.schedule)) {
+        cur.nextLiveCheck = 0;
+      }
+      cur.schedule = schedule;
+      cur.watchUntil = watchUntil;
     } else {
       sellers.set(p.id, {
         id: p.id,
@@ -108,7 +138,10 @@ async function loadSellers() {
         nextLiveCheck: 0,
         nextCommentPoll: 0,
         lastCommentAt: 0,
+        liveSeenAt: 0,
         pausedUntil: 0,
+        schedule,
+        watchUntil,
       });
     }
   }
@@ -147,7 +180,15 @@ async function tick(s: Seller, now: number) {
       s.username = (await graphGet(s.igId, { fields: "username" }, s.token)).username;
     }
 
-    if (now >= s.nextLiveCheck) {
+    // 빠른 감시: 방송 시간대 안, "지금 방송 시작"으로 켠 동안, 또는 라이브가 감지·활동한 직후
+    const closeMode = () =>
+      isWithinSchedule(s.schedule, now) ||
+      now < s.watchUntil ||
+      (s.liveId !== null &&
+        now - Math.max(s.lastCommentAt, s.liveSeenAt) < RECENT_LIVE_MS);
+
+    const checkedLive = now >= s.nextLiveCheck;
+    if (checkedLive) {
       const live = await graphGet(
         `${s.igId}/live_media`,
         { fields: "id,timestamp" },
@@ -157,12 +198,14 @@ async function tick(s: Seller, now: number) {
       if (liveId !== s.liveId) {
         console.log(`📡 [${s.username}] 라이브 대상 변경: ${s.liveId} → ${liveId}`);
         s.liveId = liveId;
-        s.nextCommentPoll = 0;
+        s.liveSeenAt = now;
       }
-      s.nextLiveCheck = now + LIVE_CHECK_MS * slow;
+      s.nextLiveCheck = now + (closeMode() ? LIVE_CHECK_MS : IDLE_LIVE_CHECK_MS) * slow;
+      // 느린 감시 중에도 확인 때마다 댓글을 한 번 읽어, 댓글이 있으면(=방송 중) 빠른 감시로 전환한다.
+      s.nextCommentPoll = 0;
     }
 
-    if (s.liveId && now >= s.nextCommentPoll) {
+    if (s.liveId && (checkedLive || closeMode()) && now >= s.nextCommentPoll) {
       const res = await graphGet(
         `${s.liveId}/comments`,
         { fields: "id,text,username,timestamp", limit: "50" },
