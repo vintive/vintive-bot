@@ -37,6 +37,10 @@ type Seller = {
   schedule: ScheduleWindow[];
   watchUntil: number;
   fast: boolean | null; // 마지막으로 로그에 남긴 감시 모드(빠름/느림)
+  lastLiveCheckAt: number; // 마지막으로 live_media 조회에 성공한 시각
+  lastError: string | null;
+  reportedAt: number;
+  reportedKey: string;
 };
 
 const sellers = new Map<string, Seller>();
@@ -144,6 +148,10 @@ async function loadSellers() {
         schedule,
         watchUntil,
         fast: null,
+        lastLiveCheckAt: 0,
+        lastError: null,
+        reportedAt: 0,
+        reportedKey: "",
       });
     }
   }
@@ -151,6 +159,37 @@ async function loadSellers() {
   if (sellers.size !== lastSellerCount) {
     console.log(`👥 [poller] 감시 대상 셀러 ${sellers.size}명`);
     lastSellerCount = sellers.size;
+  }
+}
+
+let statusWarned = false;
+
+/**
+ * 관리자 화면에 보여줄 감시 상태를 profiles.watch_state에 기록한다.
+ * 값이 바뀌었거나 마지막 기록 후 60초가 지났을 때만 쓴다. (마이그레이션 008 적용 전에는 한 번만 경고)
+ */
+async function reportStatus(s: Seller, now: number) {
+  const iso = (t: number) => (t ? new Date(t).toISOString() : null);
+  const core = {
+    mode: s.fast === null ? null : s.fast ? "fast" : "slow",
+    liveId: s.liveId,
+    liveSeenAt: iso(s.liveSeenAt),
+    lastCommentAt: iso(s.lastCommentAt),
+    lastCheckAt: iso(s.lastLiveCheckAt),
+    error: s.lastError,
+  };
+  const key = JSON.stringify(core);
+  if (key === s.reportedKey && now - s.reportedAt < 60_000) return;
+
+  const { error } = await supabase
+    .from("profiles")
+    .update({ watch_state: { ...core, heartbeatAt: new Date(now).toISOString() } })
+    .eq("id", s.id);
+  s.reportedAt = now;
+  s.reportedKey = key;
+  if (error && !statusWarned) {
+    statusWarned = true;
+    console.warn("[poller] 감시 상태 기록 실패(마이그레이션 008 적용 전일 수 있음):", error.message);
   }
 }
 
@@ -174,7 +213,10 @@ async function ingest(s: Seller, c: { id: string; username: string; text: string
 }
 
 async function tick(s: Seller, now: number) {
-  if (now < s.pausedUntil) return;
+  if (now < s.pausedUntil) {
+    await reportStatus(s, now); // 일시 중지 중에도 폴러가 살아 있음을 알린다
+    return;
+  }
   const slow = now < slowUntil ? 3 : 1;
 
   try {
@@ -209,6 +251,7 @@ async function tick(s: Seller, now: number) {
         );
         s.fast = fast;
       }
+      s.lastLiveCheckAt = now;
       s.nextLiveCheck = now + (fast ? LIVE_CHECK_MS : IDLE_LIVE_CHECK_MS) * slow;
       // 느린 감시 중에도 확인 때마다 댓글을 한 번 읽어, 댓글이 있으면(=방송 중) 빠른 감시로 전환한다.
       s.nextCommentPoll = 0;
@@ -237,7 +280,9 @@ async function tick(s: Seller, now: number) {
       const active = now - s.lastCommentAt < ACTIVE_WINDOW_MS;
       s.nextCommentPoll = now + (active ? ACTIVE_POLL_MS : IDLE_POLL_MS) * slow;
     }
+    s.lastError = null;
   } catch (e: any) {
+    s.lastError = String(e.message).slice(0, 80);
     console.error(`❌ [${s.username ?? s.igId}] 조회 실패: ${e.message}`);
     if (e instanceof GraphError && e.code === 190) {
       s.pausedUntil = now + TOKEN_ERROR_PAUSE_MS;
@@ -246,6 +291,7 @@ async function tick(s: Seller, now: number) {
       s.pausedUntil = now + 15_000;
     }
   }
+  await reportStatus(s, now);
 }
 
 async function main() {
