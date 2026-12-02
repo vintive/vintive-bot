@@ -104,6 +104,10 @@ docker compose logs -f
 
 ## 6. 운영 명령어
 
+> `bot`(Playwright 봇)은 `legacy` 프로파일이라 인자 없는 `docker compose up -d`로는 시작되지 않습니다.
+> 평소 운영은 공식 API 폴러(`poller`)만 돌립니다.
+
+
 | 명령어 | 설명 |
 |--------|------|
 | `docker compose ps` | 실행 상태 확인 |
@@ -111,7 +115,9 @@ docker compose logs -f
 | `docker compose logs --tail 100` | 최근 100줄 로그 |
 | `docker compose restart` | 재시작 |
 | `docker compose down` | 중지 (재시작 정책 해제) |
-| `docker compose up -d --build` | 코드 변경 후 재빌드·재실행 |
+| `docker compose up -d --build` | 코드 변경 후 재빌드·재실행 (기본은 폴러 `poller`만 대상) |
+| `docker compose up -d --build poller` | 폴러만 재빌드·재실행 |
+| `docker compose --profile legacy up -d bot` | **레거시 Playwright 봇** 켜기 (쿠키 방식 셀러가 있을 때만) |
 
 ---
 
