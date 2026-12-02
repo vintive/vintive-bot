@@ -1,6 +1,6 @@
 import { CONFIG } from "./config";
 import { supabase } from "./database";
-import { needsNextPage, pickLiveMedia, selectNewComments } from "./services/liveComments";
+import { chunk, needsNextPage, pickLiveMedia, selectNewComments } from "./services/liveComments";
 import { isWithinSchedule, parseSchedule, ScheduleWindow } from "./services/schedule";
 
 /**
@@ -240,6 +240,48 @@ async function ingest(s: Seller, c: { id: string; username: string; text: string
   s.ingestMs = s.ingestMs ? Math.round(s.ingestMs * 0.8 + ms * 0.2) : ms;
 }
 
+const BATCH_SIZE = 100;
+
+/** 같은 셀러의 새 댓글을 오래된 순서대로 묶어 배치 ingest로 보낸다. 처리된 댓글 ID 목록을 돌려준다. */
+async function ingestBatch(
+  s: Seller,
+  comments: Array<{ id: string; username: string; text: string }>,
+): Promise<string[]> {
+  const started = Date.now();
+  const base = process.env.INGEST_BASE_URL || CONFIG.ADMINWEB_BASE_URL;
+  const done: string[] = [];
+
+  for (const part of chunk(comments, BATCH_SIZE)) {
+    const res = await fetch(`${base}/api/instagram/ingest-batch`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${process.env.INGEST_SECRET}`,
+      },
+      body: JSON.stringify({
+        igUserId: s.igId,
+        comments: part.map((c) => ({ commentId: c.id, username: c.username, text: c.text })),
+      }),
+      signal: AbortSignal.timeout(65_000),
+    });
+    if (res.status === 404) {
+      // 웹이 아직 배치 API를 배포하기 전이면 단건 ingest로 처리한다.
+      for (const c of part) {
+        await ingest(s, c);
+        done.push(c.id);
+      }
+      continue;
+    }
+    if (!res.ok) throw new Error(`ingest-batch HTTP ${res.status}`);
+    const data: any = await res.json();
+    for (const r of data.results ?? []) if (r.ok) done.push(r.commentId);
+  }
+
+  const ms = Date.now() - started;
+  s.ingestMs = s.ingestMs ? Math.round(s.ingestMs * 0.8 + ms * 0.2) : ms;
+  return done;
+}
+
 async function tick(s: Seller, now: number) {
   if (now < s.pausedUntil) {
     await reportStatus(s, now); // 일시 중지 중에도 폴러가 살아 있음을 알린다
@@ -301,11 +343,14 @@ async function tick(s: Seller, now: number) {
       }
       if (comments.length > 0) s.lastCommentAt = now;
 
-      for (const c of selectNewComments(comments, s.seen, s.username)) {
+      const fresh = selectNewComments(comments, s.seen, s.username);
+      if (fresh.length > 0) {
         try {
-          await ingest(s, c);
-          s.seen.add(c.id);
-          console.log(`🙋 [${s.username}] ${c.username}: ${c.text}`);
+          const done = await ingestBatch(s, fresh);
+          for (const id of done) s.seen.add(id);
+          console.log(
+            `🙋 [${s.username}] 새 댓글 ${fresh.length}건 전달 (처리 ${done.length}건, ${s.ingestMs}ms)`,
+          );
         } catch (e: any) {
           console.error(`❌ [${s.username}] ingest 실패(다음 주기에 재시도): ${e.message}`);
         }
