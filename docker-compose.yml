@@ -3,7 +3,10 @@
 # =============================================================================
 
 services:
+  # Playwright 봇(레거시 폴백). 공식 API 폴러(poller)로 대체되어 기본 실행에서는 제외한다.
+  # 쿠키 방식 셀러가 있어 켜야 할 때만: docker compose --profile legacy up -d bot
   bot:
+    profiles: ["legacy"]
     build:
       context: .
       dockerfile: Dockerfile
