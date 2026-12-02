@@ -1,5 +1,6 @@
 import { CONFIG } from "./config";
 import { supabase } from "./database";
+import { decryptToken } from "./services/tokenCrypto";
 import { chunk, needsNextPage, pickLiveMedia, selectNewComments } from "./services/liveComments";
 import { isWithinSchedule, parseSchedule, ScheduleWindow } from "./services/schedule";
 
@@ -138,10 +139,19 @@ async function loadSellers() {
     alive.add(p.id);
     const schedule = parseSchedule(p.live_schedule);
     const watchUntil = p.watch_until ? Date.parse(p.watch_until) || 0 : 0;
+    // 암호화된 토큰은 계정 ID를 AAD로 복호화한다. 실패하면 이 셀러만 건너뛴다.
+    let token: string;
+    try {
+      token = decryptToken(p.instagram_access_token, p.instagram_user_id);
+    } catch (e: any) {
+      console.error(`❌ [poller] 토큰 복호화 실패(키·데이터 확인 필요): ${e.message}`);
+      alive.delete(p.id);
+      continue;
+    }
     const cur = sellers.get(p.id);
     if (cur) {
       cur.igId = p.instagram_user_id;
-      cur.token = p.instagram_access_token;
+      cur.token = token;
       // 설정이 바뀌면(예: "지금 방송 시작") 바로 라이브 여부를 다시 확인한다.
       if (watchUntil !== cur.watchUntil || JSON.stringify(schedule) !== JSON.stringify(cur.schedule)) {
         cur.nextLiveCheck = 0;
@@ -152,7 +162,7 @@ async function loadSellers() {
       sellers.set(p.id, {
         id: p.id,
         igId: p.instagram_user_id,
-        token: p.instagram_access_token,
+        token,
         liveId: null,
         seen: new Set(),
         nextLiveCheck: 0,

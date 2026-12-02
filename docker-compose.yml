@@ -59,6 +59,7 @@ services:
       - ADMINWEB_BASE_URL=${ADMINWEB_BASE_URL:-https://vintive-adminweb.vercel.app}
       - INGEST_BASE_URL=${INGEST_BASE_URL:-}
       - INGEST_SECRET=${INGEST_SECRET}
+      - TOKEN_ENCRYPTION_KEY=${TOKEN_ENCRYPTION_KEY}
     logging:
       driver: json-file
       options:
