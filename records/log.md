@@ -3,6 +3,12 @@
 Newest entry on top. See `CLAUDE.md` for when to add an entry here vs. a ticket.
 
 ---
+## 2026-12-26 - EC2 t3.small → t3.micro 다운사이즈, 불필요한 서비스 정리
+- 월 EC2 비용이 약 $24였는데, 폴러 전환 후 실사용은 폴러 40MB·서버 전체 641MB(2GB 중)뿐이라 인스턴스가 과했음. EC2는 쓴 메모리가 아니라 인스턴스 크기로 과금되므로 이미지 삭제만으로는 비용이 안 줄었음.
+- t3.micro(1GB, 스왑 2GB)로 변경 후 폴러 정상 기동 확인(used 약 350MB). 월 약 $9.5 절감 예상. 중지·시작으로 퍼블릭 IP가 바뀌었음(탄력적 IP 미사용).
+- 서버에서 PM2 데몬(앱 0개, 잔재)·multipathd·udisks2·fwupd 비활성화. **snapd는 SSM 에이전트가 snap이라 유지**.
+- 레거시 Playwright 봇(Chromium)을 다시 켜야 하면 1GB로는 부족 → t3.small로 올릴 것. Phase 2(웹훅)로 가면 EC2 자체를 내릴 수 있음.
+
 ## 2026-12-01 - 저장소 이름 변경 (vintive_saas → vintive-bot, vintive_adminweb → vintive-web)
 - 이름이 실제 역할과 맞지 않았음: saas에는 주문 감지 봇만, adminweb에는 관리자 화면 외에 결제 페이지·계정 연동 API·크롬 확장까지 들어 있음.
 - "주문을 잡는 쪽 = bot, 사람이 쓰는 화면과 API = web"으로 구분. GitHub 관례대로 하이픈 사용.
