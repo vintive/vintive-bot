@@ -3,6 +3,8 @@ import { supabase } from "./database";
 import { decryptToken } from "./services/tokenCrypto";
 import { chunk, needsNextPage, pickLiveMedia, selectNewComments } from "./services/liveComments";
 import { isWithinSchedule, parseSchedule, ScheduleWindow } from "./services/schedule";
+import { backoffDelayMs, shouldLogFailure, shouldSendAlert } from "./services/failureTracker";
+import { sendAlertMail } from "./services/alertMail";
 
 /**
  * 공식 API 폴러: OAuth로 연동된 셀러의 라이브 댓글을 주기적으로 조회해
@@ -40,6 +42,11 @@ type Seller = {
   fast: boolean | null; // 마지막으로 로그에 남긴 감시 모드(빠름/느림)
   lastLiveCheckAt: number; // 마지막으로 live_media 조회에 성공한 시각
   lastError: string | null;
+  failCount: number; // 연속 실패 횟수 (성공하면 0)
+  failSince: number; // 이번 연속 실패가 시작된 시각
+  loggedMsg: string; // 마지막으로 로그에 남긴 에러 내용
+  loggedAt: number;
+  alerted: boolean; // 이번 장애로 알림 메일을 이미 보냈는지
   reportedAt: number;
   reportedKey: string;
   calls: number[]; // 최근 1시간 Graph API 호출 시각
@@ -175,6 +182,11 @@ async function loadSellers() {
         fast: null,
         lastLiveCheckAt: 0,
         lastError: null,
+        failCount: 0,
+        failSince: 0,
+        loggedMsg: "",
+        loggedAt: 0,
+        alerted: false,
         reportedAt: 0,
         reportedKey: "",
         calls: [],
@@ -371,14 +383,34 @@ async function tick(s: Seller, now: number) {
       s.nextCommentPoll = now + (active ? ACTIVE_POLL_MS : IDLE_POLL_MS) * slow;
     }
     s.lastError = null;
+    if (s.failCount > 0) {
+      console.log(`✅ [${s.username ?? s.igId}] 조회 복구 (연속 ${s.failCount}회 실패 후)`);
+      s.failCount = 0;
+      s.failSince = 0;
+      s.alerted = false;
+    }
   } catch (e: any) {
     s.lastError = String(e.message).slice(0, 80);
-    console.error(`❌ [${s.username ?? s.igId}] 조회 실패: ${e.message}`);
-    if (e instanceof GraphError && e.code === 190) {
-      s.pausedUntil = now + TOKEN_ERROR_PAUSE_MS;
-      console.error("   토큰이 유효하지 않아 10분간 건너뜁니다. 재연동이 필요합니다.");
-    } else {
-      s.pausedUntil = now + 15_000;
+    const name = s.username ?? s.igId;
+    const msg = String(e.message);
+    const tokenInvalid = e instanceof GraphError && e.code === 190;
+    s.failCount += 1;
+    if (s.failCount === 1) s.failSince = now;
+    const wait = tokenInvalid ? TOKEN_ERROR_PAUSE_MS : backoffDelayMs(s.failCount);
+    s.pausedUntil = now + wait;
+    if (shouldLogFailure(s.failCount, msg, s.loggedMsg, s.loggedAt, now)) {
+      console.error(`❌ [${name}] 조회 실패(연속 ${s.failCount}회): ${msg} → ${Math.round(wait / 1000)}초 후 재시도`);
+      if (tokenInvalid) console.error("   토큰이 유효하지 않아 건너뜁니다. 재연동이 필요합니다.");
+      s.loggedMsg = msg;
+      s.loggedAt = now;
+    }
+    if (shouldSendAlert(s.failSince, s.alerted, now)) {
+      s.alerted = true;
+      const mins = Math.round((now - s.failSince) / 60_000);
+      void sendAlertMail(
+        "[Vintive] 폴러 조회가 계속 실패하고 있습니다",
+        `${name} 계정 조회가 ${mins}분째 실패 중입니다 (연속 ${s.failCount}회).\n마지막 에러: ${msg}\n\n서버 로그: sudo docker logs --tail 50 vintive-poller`,
+      );
     }
   }
   if (now - s.summaryAt >= 3600_000) {
